@@ -833,6 +833,9 @@ footer p{margin:0}
       case "language-not-supported":
         setPill("pill-mic", "no", "ترکی پشتیبانی نمی‌شه");
         return "تشخیص گفتار ترکی تو این مرورگر نیست. Chrome یا Edge رو امتحان کنید.";
+      case "no-start":
+        setPill("pill-mic", "no", "روشن نشد");
+        return "میکروفون روشن نشد. اگه صفحه رو از داخل واتس‌اپ، تلگرام یا اینستاگرام باز کردید، لینک رو کپی کنید و مستقیم تو Chrome باز کنید. اگه باز هم نشد، جمله رو تایپ کنید.";
       default: return "میکروفون جواب نداد. دوباره امتحان کنید.";
     }
   }
@@ -840,13 +843,21 @@ footer p{margin:0}
     return new Promise((resolve) => {
       const r = rec;
       if (!r) { resolve(); return; }
-      const t = setTimeout(resolve, 3000);
+      /* Some phone browsers never send "end"; reset the mic ourselves so it does not stay stuck. */
+      const t = setTimeout(() => { dlog("no end event after stop: reset"); r._finish(); resolve(); }, 3000);
       r.addEventListener("end", () => { clearTimeout(t); resolve(); }, { once: true });
-      try { r.stop(); } catch (_) { clearTimeout(t); resolve(); }
+      try { r.stop(); } catch (_) { clearTimeout(t); r._finish(); resolve(); }
     });
   }
   function startListening(tgt) {
     if (!SR) return;
+    if (rec && !rec._started) {
+      /* The browser accepted start() but never turned the mic on; a second tap resets it and says why. */
+      dlog("tap " + tgt + " but mic never started: reset");
+      try { rec.abort(); } catch (_) {}
+      rec._finish("no-start");
+      return;
+    }
     if (rec) { dlog("tap " + tgt + " while listening: stop"); stopRec(); return; }
     stopSpeaking();
     activeTarget = tgt;
@@ -864,7 +875,8 @@ footer p{margin:0}
     r.interimResults = true;
     r.maxAlternatives = 1;
     const base = tgt === "main" ? $("said").value : "";
-    let finals = "", err = "";
+    let finals = "", interimLeft = "", err = "", done = false;
+    r._started = false;
     r.onresult = (ev) => {
       let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -874,7 +886,8 @@ footer p{margin:0}
         if (res.isFinal) { if (t.trim()) finals = joinText(finals, t.trim()); }
         else interim += t;
       }
-      partialEl(tgt).textContent = interim.trim();
+      interimLeft = interim.trim();
+      partialEl(tgt).textContent = interimLeft;
       if (tgt === "repeat") { repeatText = finals; $("repOut").textContent = finals; }
       else if (finals) $("said").value = joinText(base, finals);
     };
@@ -883,9 +896,23 @@ footer p{margin:0}
       dlog("error: " + err + (ev && ev.message ? " (" + ev.message + ")" : ""));
     };
     ["start", "audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend", "nomatch"]
-      .forEach((name) => r.addEventListener(name, () => dlog(name)));
-    r.onend = () => {
+      .forEach((name) => r.addEventListener(name, () => {
+        if (name === "start" || name === "audiostart") r._started = true;
+        dlog(name);
+      }));
+    const finish = (forcedErr) => {
+      if (done) return;
+      done = true;
+      if (forcedErr && !err) err = forcedErr;
       dlog("end, text so far: " + (finals ? finals.length + " chars" : "none"));
+      /* Some phones stop listening without marking the last words final; keep them instead of dropping them. */
+      if (!finals && interimLeft) {
+        dlog("kept unfinished text: " + interimLeft);
+        finals = interimLeft;
+        if (tgt === "repeat") { repeatText = finals; $("repOut").textContent = finals; }
+        else $("said").value = joinText(base, finals);
+      }
+      if (!finals && !err) err = "no-speech";
       if (rec === r) rec = null;
       activeTarget = null;
       setMicUi(tgt, false);
@@ -899,6 +926,8 @@ footer p{margin:0}
         setNote($("micNote"), msg);
       }
     };
+    r.onend = () => finish();
+    r._finish = finish;
     rec = r;
     setMicUi(tgt, true);
     dlog("tap " + tgt + ": start (lang " + r.lang + ", continuous " + r.continuous + ")");
