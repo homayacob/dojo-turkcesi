@@ -139,6 +139,7 @@ details.more{border-top:1px solid var(--line);padding-top:10px}
 details.more summary{cursor:pointer;color:var(--accent);font-weight:700;font-size:.92rem}
 details.more[open] summary{margin-bottom:10px}
 details.more > div{display:flex;flex-direction:column;gap:10px}
+.diag{direction:ltr;text-align:left;font-family:ui-monospace,Consolas,monospace;font-size:.78rem;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);border-radius:10px;padding:10px 12px;margin:0;max-height:320px;overflow:auto}
 footer{color:var(--muted);font-size:.86rem;display:flex;flex-direction:column;gap:4px}
 footer p{margin:0}
 .toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;max-width:calc(100% - 32px);font-size:.92rem;z-index:20;direction:rtl}
@@ -280,6 +281,20 @@ footer p{margin:0}
   <section aria-labelledby="h-hist">
     <h2 id="h-hist">جمله‌های این جلسه</h2>
     <ul class="history" id="history"></ul>
+  </section>
+
+  <section aria-labelledby="h-diag">
+    <details class="more" style="border:0;padding:0">
+      <summary id="h-diag">اگه میکروفون کار نکرد</summary>
+      <div>
+        <p class="hint-p">یه بار دکمهٔ میکروفون بالا رو بزنید و یه جمله بگید. بعد این‌جا «نشون بده» و بعد «کپی» رو بزنید و متن رو برای پشتیبانی بفرستید.</p>
+        <div class="actions">
+          <button type="button" class="btn" id="diagShow">نشون بده</button>
+          <button type="button" class="btn" id="diagCopy">کپی</button>
+        </div>
+        <pre class="diag" id="diagBox" hidden></pre>
+      </div>
+    </details>
   </section>
 
   <footer>
@@ -787,6 +802,12 @@ footer p{margin:0}
 
   /* ---------- microphone: the browser's own speech recognition ---------- */
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  const diagLog = [];
+  function dlog(msg) {
+    diagLog.push(new Date().toTimeString().slice(0, 8) + "  " + msg);
+    if (diagLog.length > 80) diagLog.shift();
+    if (!$("diagBox").hidden) renderDiag();
+  }
   function joinText(base, piece) {
     if (!base.trim()) return piece.replace(/^\s+/, "");
     if (!/\s$/.test(base) && !/^\s/.test(piece)) return base + " " + piece;
@@ -826,7 +847,7 @@ footer p{margin:0}
   }
   function startListening(tgt) {
     if (!SR) return;
-    if (rec) { stopRec(); return; }
+    if (rec) { dlog("tap " + tgt + " while listening: stop"); stopRec(); return; }
     stopSpeaking();
     activeTarget = tgt;
     setNote(noteFor(tgt), "");
@@ -849,6 +870,7 @@ footer p{margin:0}
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const res = ev.results[i];
         const t = res[0] ? res[0].transcript : "";
+        dlog("result " + i + (res.isFinal ? " final: " : " interim: ") + t);
         if (res.isFinal) { if (t.trim()) finals = joinText(finals, t.trim()); }
         else interim += t;
       }
@@ -856,8 +878,14 @@ footer p{margin:0}
       if (tgt === "repeat") { repeatText = finals; $("repOut").textContent = finals; }
       else if (finals) $("said").value = joinText(base, finals);
     };
-    r.onerror = (ev) => { err = (ev && ev.error) || "unknown"; };
+    r.onerror = (ev) => {
+      err = (ev && ev.error) || "unknown";
+      dlog("error: " + err + (ev && ev.message ? " (" + ev.message + ")" : ""));
+    };
+    ["start", "audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend", "nomatch"]
+      .forEach((name) => r.addEventListener(name, () => dlog(name)));
     r.onend = () => {
+      dlog("end, text so far: " + (finals ? finals.length + " chars" : "none"));
       if (rec === r) rec = null;
       activeTarget = null;
       setMicUi(tgt, false);
@@ -873,14 +901,61 @@ footer p{margin:0}
     };
     rec = r;
     setMicUi(tgt, true);
+    dlog("tap " + tgt + ": start (lang " + r.lang + ", continuous " + r.continuous + ")");
     try { r.start(); }
-    catch (_) {
+    catch (e) {
+      dlog("start() threw: " + ((e && (e.name + " " + e.message)) || e));
       rec = null; activeTarget = null;
       setMicUi(tgt, false);
       setNote(noteFor(tgt), "میکروفون شروع نشد. دوباره بزنید.");
     }
   }
-  $("mic").addEventListener("click", () => { if (!SR) { $("said").focus(); return; } startListening("main"); });
+  $("mic").addEventListener("click", () => { if (!SR) { dlog("tap main: no speech API"); $("said").focus(); return; } startListening("main"); });
+
+  /* ---------- mic troubleshooting log ---------- */
+  function browserName(ua) {
+    if (/; wv\)/.test(ua)) return "WebView (opened inside another app)";
+    if (/SamsungBrowser\//.test(ua)) return "Samsung Internet";
+    if (/Firefox\/|FxiOS\//.test(ua)) return "Firefox";
+    if (/EdgA?\/|EdgiOS\//.test(ua)) return "Edge";
+    if (/OPR\/|Opera/.test(ua)) return "Opera";
+    if (/YaBrowser\//.test(ua)) return "Yandex";
+    if (/CriOS\//.test(ua)) return "Chrome (iOS)";
+    if (/Chrome\//.test(ua)) return "Chrome";
+    if (/Safari\//.test(ua)) return "Safari";
+    return "unknown";
+  }
+  async function renderDiag() {
+    let perm = "unknown";
+    try { perm = (await navigator.permissions.query({ name: "microphone" })).state; } catch (_) {}
+    const ua = navigator.userAgent;
+    const head = [
+      "browser: " + browserName(ua),
+      "speech API: " + (SR ? "yes" : "no"),
+      "secure page: " + window.isSecureContext,
+      "mic permission: " + perm,
+      "phone mode: " + IS_MOBILE,
+      "online: " + navigator.onLine,
+      "ua: " + ua,
+      "--- events ---"
+    ];
+    const box = $("diagBox");
+    box.textContent = head.concat(diagLog.length ? diagLog : ["(no mic taps yet)"]).join("\n");
+    box.hidden = false;
+  }
+  $("diagShow").addEventListener("click", renderDiag);
+  $("diagCopy").addEventListener("click", async () => {
+    await renderDiag();
+    const text = $("diagBox").textContent;
+    try { await navigator.clipboard.writeText(text); toast("کپی شد. حالا متن رو بفرستید."); }
+    catch (_) {
+      try {
+        const range = document.createRange(); range.selectNodeContents($("diagBox"));
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+        toast("متن انتخاب شد. نگه دارید و Copy رو بزنید.");
+      } catch (_) { toast("کپی نشد. از صفحه عکس بگیرید و بفرستید."); }
+    }
+  });
   $("repMic").addEventListener("click", () => { if (SR) startListening("repeat"); });
   function setupMic() {
     if (SR) { setPill("pill-mic", "maybe", "آماده، امتحان کنید"); $("micLabel").textContent = DEFAULT_MIC; return; }
